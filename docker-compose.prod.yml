@@ -1,0 +1,56 @@
+# Production override:
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+  mysql:
+    restart: unless-stopped
+  keycloak:
+    command: start --optimized
+    restart: unless-stopped
+    environment:
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME_STRICT: "true"
+  redis:
+    restart: unless-stopped
+  rabbitmq:
+    restart: unless-stopped
+  kafka:
+    restart: unless-stopped
+  elasticsearch:
+    restart: unless-stopped
+  minio:
+    restart: unless-stopped
+  user-service:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+  product-service:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+  order-service:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+  staff-service:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+  api-gateway:
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

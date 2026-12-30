@@ -1,0 +1,42 @@
+# Hybrid dev mode: run ONLY infra in Docker, run Java services directly in IDE
+# Usage: docker compose -f docker-compose.dev.yml up -d
+services:
+  mysql:
+    extends:
+      file: docker-compose.yml
+      service: mysql
+    ports: ["3306:3306"]
+  keycloak:
+    extends:
+      file: docker-compose.yml
+      service: keycloak
+    ports: ["8180:8080"]
+  redis:
+    extends:
+      file: docker-compose.yml
+      service: redis
+    ports: ["6379:6379"]
+  rabbitmq:
+    extends:
+      file: docker-compose.yml
+      service: rabbitmq
+    ports: ["5672:5672", "15672:15672"]
+  kafka:
+    extends:
+      file: docker-compose.yml
+      service: kafka
+    ports: ["9092:9092"]
+  elasticsearch:
+    extends:
+      file: docker-compose.yml
+      service: elasticsearch
+    ports: ["9200:9200"]
+  minio:
+    extends:
+      file: docker-compose.yml
+      service: minio
+    ports: ["9000:9000", "9001:9001"]
+
+networks:
+  bej-net:
+    driver: bridge

@@ -1,619 +1,180 @@
-# DATN Backend (Bej) - Hệ Thống Quản Lý Cửa hàng Bán & Sửa chữa điện thoại
+# BEJ Store — Backend Microservices (`BE_Sp3`)
 
-##  Tổng Quan Hệ Thống
-
-**Bej** là một ứng dụng backend được xây dựng trên **Spring Boot 3.4.3** và **Java 21**, cung cấp các chức năng quản lý sản phẩm, đơn hàng cho một nền tảng bán hàng trực tuyến.
-
-### Công Nghệ Chính
-- **Framework**: Spring Boot 3.4.3
-- **Database**: MySQL
-- **Authentication**: OAuth2 (JWT)
-- **ORM**: JPA/Hibernate
-- **Mapping**: MapStruct
-- **Build**: Maven
+Hệ thống Backend xây dựng theo kiến trúc **Microservices** (Java 21, Spring Boot 3.4.3, Spring Cloud Gateway), thiết kế theo mô hình **Database-per-Service (No-JOIN / No-FK)**, hỗ trợ **đa ngành hàng (thuộc tính biến thể động)**, tích hợp **Keycloak (OIDC/OAuth2)**, **Redis**, **Elasticsearch**, **RabbitMQ**, **Kafka (KRaft)** và **MinIO (S3)**.
 
 ---
 
-##  Cấu Trúc Project
+## 1. Cấu Trúc Dự Án (Mono-repo Maven Multi-module)
 
-```
-src/main/java/com/DATN/Bej/
-├── config/              # Cấu hình ứng dụng (Security, CORS, JWT, VNPay)
-├── controller/          # REST Controllers (API endpoints)
-│   ├── identity/        # Authentication & Authorization
-│   ├── manage/          # Admin management APIs
-│   └── cart/            # Shopping cart operations
-├── service/             # Business logic layer
-│   ├── identity/        # User, Role, Permission management
-│   ├── guest/           # Guest user services
-│   └── work/            # Work schedule management
-├── entity/              # JPA entities (database models)
-│   ├── identity/        # User, Role, Permission, Token
-│   ├── product/         # Product, Category, Variant, Attribute
-│   ├── cart/            # Orders, OrderItems, CartItems
-│   └── work/            # WorkSchedule, Task, Shift
-├── repository/          # Data access layer (Spring Data JPA)
-├── mapper/              # MapStruct DTOs mapping
-├── dto/                 # Data Transfer Objects
-│   ├── request/         # Request DTOs
-│   └── response/        # Response DTOs
-├── exception/           # Custom exceptions & global error handler
-├── enums/               # Enumeration types (Role, Status)
-└── BejApplication.java  # Entry point
+```text
+BE_Sp3/
+├── pom.xml                          # Parent POM quản lý chung phiên bản thư viện (BOM)
+├── Dockerfile                       # Multi-stage Dockerfile dùng chung cho cả 5 service (BuildKit cache locked)
+├── docker-compose.yml               # Base Docker stack (full microservices + infra)
+├── docker-compose.override.yml      # Local dev: tự động map port ra host (cấu hình trong .env)
+├── docker-compose.dev.yml           # Hybrid dev: chỉ bật hạ tầng để debug service Java trên IDE
+├── docker-compose.prod.yml          # Production override: restart policy, log rotation, Keycloak prod
+├── .env.example                     # Mẫu biến môi trường (copy thành .env để chạy)
+├── start.sh                         # Script khởi chạy / build / dừng / dọn cache 1 lệnh
+├── infra/
+│   ├── mysql/                       # Tự động chạy theo thứ tự 01 -> 05 khi khởi tạo MySQL lần đầu
+│   │   ├── 01-init-databases.sql    # Tạo 5 schema: keycloak_db, bej_user_db, bej_product_db, bej_order_db, bej_staff_db
+│   │   ├── 02-seed-user-db.sql      # Schema + dữ liệu mẫu user_profiles, user_addresses (khớp UUID Keycloak)
+│   │   ├── 03-seed-product-db.sql   # Schema + dữ liệu mẫu đa ngành hàng (Điện tử, Thời trang, Gia dụng), SKU, tồn kho
+│   │   ├── 04-seed-staff-db.sql     # Schema + dữ liệu mẫu phòng ban, nhân viên, ca làm, lịch, lương, task
+│   │   └── 05-seed-order-db.sql     # Schema + dữ liệu mẫu đơn bán, đơn sửa chữa, repair_tickets, doanh thu ngày
+│   └── keycloak/realm-export.json   # Tự import Realm "bej-store", Clients, Roles & Users mẫu (UUID cố định)
+├── common-lib/                      # Thư viện dùng chung: ApiResponse, PageResponse, GlobalExceptionHandler,
+│                                    # BaseErrorCode, KeycloakJwtAuthenticationConverter, SecurityUtils, Event DTOs
+├── api-gateway/                     # (:8080) Routing /api/v1/**, CORS tập trung, Redis Rate Limiting,
+│                                    # Correlation ID, chặn /internal/**, gộp Swagger UI
+├── user-service/                    # (:8081) Hồ sơ người dùng, địa chỉ giao hàng, đồng bộ Keycloak Admin API,
+│                                    # cache Redis, bắn event user.employee.created / user.profile.updated (RabbitMQ)
+├── product-service/                 # (:8082) Danh mục đa cấp, thương hiệu, thuộc tính động, Product -> ProductSku
+│                                    # (@Version chống oversell), upload ảnh MinIO, cache Redis, RabbitMQ Saga kho,
+│                                    # đồng bộ Kafka -> Elasticsearch (bej_products) + Search/Suggest
+├── order-service/                   # (:8083) Giỏ hàng Redis Hash, Idempotency Key, đơn bán lẻ & đơn sửa chữa,
+│                                    # RabbitMQ Saga với product-service, Kafka cập nhật daily_revenue_stats
+└── staff-service/                   # (:8084) Service mở rộng nhân sự: phòng ban, nhân viên (đồng bộ từ user-service),
+                                     # ca làm, lịch làm việc, Task (tự tạo khi nhận repair.assigned), chấm công, lương
 ```
 
 ---
 
-##  Cấu Trúc Cơ Sở Dữ Liệu
+## 2. Yêu Cầu Môi Trường
 
-### 1. **Identity Module** (Quản lý danh tính)
-| Entity | Mô Tả | Quan Hệ |
-|--------|-------|--------|
-| **User** | Người dùng hệ thống | 1:N Orders, M:N Roles |
-| **Role** | Vai trò (ADMIN, USER) | M:N Users, 1:N Permissions |
-| **Permission** | Quyền hạn chi tiết | N:1 Role |
-| **InvalidatedToken** | Token đã vô hiệu hóa (logout) | - |
-
-#### Luồng Xác Thực (Authentication Flow)
-```
-1. POST /auth/log-in (phone + password)
-   ↓
-2. Spring Security xác thực → tạo JWT token
-   ↓
-3. JWT token được lưu client
-   ↓
-4. Các request sau gửi kèm Authorization header
-   ↓
-5. CustomJwtDecoder xác thực token
-   ↓
-6. SecurityContext được thiết lập với User và Roles
-   ↓
-7. POST /auth/logout → thêm token vào InvalidatedToken table
-```
-
-### 2. **Product Module** (Quản lý sản phẩm)
-| Entity | Mô Tả | Quan Hệ |
-|--------|-------|---------|
-| **Category** | Danh mục sản phẩm | 1:N Products |
-| **Product** | Sản phẩm chính | 1:N Variants, 1:N Images, N:1 Category |
-| **ProductVariant** | Phiên bản sản phẩm (khác nhau về thuộc tính) | 1:N Attributes, N:1 Product |
-| **ProductAttribute** | Thuộc tính cụ thể (size, màu, SKU, giá) | N:1 Variant, 1:N OrderItems |
-| **ProductImage** | Hình ảnh sản phẩm | N:1 Product |
-| **Brand** | Thương hiệu | - |
-| **Supply** | Cung cấp nguyên liệu | - |
-
-#### Cấu Trúc Sản Phẩm Hierarchical
-```
-Product
-├── name: "Áo T-shirt"
-├── category: "Quần áo"
-├── image: "main-image.jpg"
-├── variants: [
-│   {
-│       ProductVariant (Phiên bản 1: Đen)
-│       ├── name: "Black Size M"
-│       ├── sku: "TSHIRT-BLK-M"
-│       ├── attributes: [
-│       │   ProductAttribute {price: 200k, quantity: 50}
-│       │   ProductAttribute {price: 250k, quantity: 30}
-│       │ ]
-│   },
-│   {
-│       ProductVariant (Phiên bản 2: Trắng)
-│       ├── name: "White Size M"
-│   }
-└─ ]
-└── introImages: [Ảnh 1, Ảnh 2, ...]
-```
-
-### 3. **Cart & Order Module** (Giỏ hàng & đơn hàng)
-| Entity | Mô Tả | Quan Hệ |
-|--------|-------|---------|
-| **CartItem** | Mục trong giỏ hàng | N:1 User, N:1 ProductAttribute |
-| **Orders** | Đơn hàng | N:1 User, 1:N OrderItems |
-| **OrderItem** | Chi tiết từng sản phẩm trong đơn | N:1 Orders, N:1 ProductAttribute |
-
-#### Luồng Mua Hàng
-```
-POST /cart/add/{attId}
-├─ Thêm ProductAttribute vào CartItem
-└─ Lưu vào DB
-
-GET /cart/view
-├─ Lấy tất cả CartItem của user hiện tại
-└─ Trả về danh sách sản phẩm
-
-POST /cart/place-order (OrderRequest)
-├─ Kiểm tra CartItems
-├─ Tạo Orders record
-├─ Tạo OrderItems từ CartItems
-├─ Tính totalPrice
-├─ Xóa CartItems
-└─ Trả về OrderDetailsResponse
-
-GET /cart/my-order
-└─ Lấy tất cả đơn hàng của user
-
-GET /manage/orders/get-all
-└─ Admin xem tất cả đơn (admin only)
-```
-
-### 4. **Work Schedule Module** (Lịch làm việc)
-| Entity | Mô Tả | Quan Hệ |
-|--------|-------|---------|
-| **WorkSchedule** | Lịch công việc | - |
-| **Shift** | Ca làm việc | 1:N Tasks |
-| **Task** | Công việc chi tiết | N:1 Shift |
-
-### 5. **Notification Module** (Thông báo)
-| Entity | Mô Tả | Quan Hệ |
-|--------|-------|---------|
-| **Notification** | Thông báo hệ thống | - |
+- **Docker** (`>= 24.x`) và **Docker Compose v2** (`docker compose version`).
+- Không cần cài Java, Maven, MySQL, Redis, Kafka hay Elasticsearch trên máy host — tất cả chạy hoàn toàn trong Docker.
+- *(Nếu máy cài song song Docker Desktop và Docker Engine)*: đảm bảo context đang trỏ đúng daemon đang chạy:
+  ```bash
+  docker context use default
+  ```
 
 ---
 
-##  Các Chức Năng Chính & Luồng Logic
+## 3. Hướng Dẫn Khởi Chạy (1 Lệnh Duy Nhất)
 
-### 1. **Xác Thực & Phân Quyền** (Identity Management)
-
-#### Endpoint: `/auth`
-```
-POST /auth/log-in
-├─ Input: {phoneNumber, password}
-├─ Xử lý:
-│  ├─ Tìm User theo phoneNumber
-│  ├─ Kiểm tra password (passwordEncoder)
-│  ├─ Tạo JWT token (CustomJwtDecoder)
-│  └─ Load Roles & Permissions
-└─ Output: {token, expiresIn}
-
-POST /auth/introspect
-├─ Input: {token}
-├─ Xử lý: Kiểm tra token có hợp lệ không
-└─ Output: {valid: boolean}
-
-POST /auth/logout
-├─ Input: JWT token in header
-├─ Xử lý: Thêm token vào InvalidatedToken (blacklist)
-└─ Output: Success message
-```
-
-#### Permission Model
-```
-User
-├─ roles: [ADMIN, USER, ...] (M:N)
-└─ Role
-   └─ permissions: [READ_PRODUCT, WRITE_PRODUCT, ...] (1:N)
-```
-
-#### Security Flow
-```
-1. Request đến secured endpoint
-   ↓
-2. JwtAuthenticationFilter kiểm tra Authorization header
-   ↓
-3. CustomJwtDecoder validate JWT signature & expiration
-   ↓
-4. Kiểm tra token không trong InvalidatedToken table
-   ↓
-5. Thiết lập SecurityContext với Authentication object
-   ↓
-6. @PreAuthorize hoặc SecurityContext.getContext() kiểm tra quyền
-   ↓
-7. Response trả về
-```
-
----
-
-### 2️. **Quản Lý Sản Phẩm** (Product Management)
-
-#### Controller Endpoints
-
-**Công Khai (Public):**
-```
-GET /home
-└─ Lấy danh sách sản phẩm đang bán (status=1)
-   ├─ Mapper: ProductService.getProducts() 
-   └─ Response: [ProductListResponse]
-
-GET /home/product/{productId}
-└─ Chi tiết sản phẩm
-   ├─ Gồm: variants, attributes, images, category
-   └─ Response: ProductDetailRes
-```
-
-**Admin Only (/manage/product):**
-```
-POST /manage/product/add
-├─ Input: ProductRequest (@ModelAttribute)
-│  ├─ name, description, sku
-│  ├─ categoryId
-│  ├─ image (file)
-│  └─ variants: [
-│       {name, sku, attributes: [{size, price, quantity}]}
-│     ]
-├─ Xử lý:
-│  ├─ Lưu Product
-│  ├─ Lưu ProductImages
-│  ├─ Lưu ProductVariants & ProductAttributes
-│  └─ Sinh UUID cho mỗi entity
-└─ Response: ProductResponse
-
-PUT /manage/product/update/{productId}
-├─ Cập nhật Product, Variants, Attributes
-└─ Response: ProductResponse
-
-GET /manage/product/list
-├─ Danh sách TẤT CẢ sản phẩm (kể cả inactive)
-└─ Response: [ProductListResponse]
-
-GET /manage/product/{productId}
-└─ Chi tiết sản phẩm (admin view)
-
-DELETE /manage/product/delete/{productId}
-├─ Xóa Product (cascade xóa Variants, Attributes, Images)
-└─ Response: Void
-
-PUT /manage/product/inactive/{productId}
-├─ Đánh dấu sản phẩm ngừng kinh doanh (status = 0)
-└─ Response: Void
-```
-
-#### Product Service Logic
-```
-addNewProduct(ProductRequest)
-├─ Validate: categoryId tồn tại
-├─ Tạo Product entity
-├─ Lặp qua request.variants:
-│  ├─ Tạo ProductVariant
-│  ├─ Lặp qua variant.attributes:
-│  │  ├─ Tạo ProductAttribute (chứa SKU, price, quantity)
-│  │  └─ Set finalPrice = basePrice * (1 - discount%)
-│  └─ Lưu Variant + Attributes
-├─ Tạo ProductImages từ request.images
-└─ Lưu tất cả (CascadeType.ALL)
-
-getAllProducts() / getProducts()
-├─ Nếu admin: ProductRepository.findAllByOrderByCreateDateDesc()
-├─ Nếu guest: ProductRepository.findByStatusOrderByCreateDateDesc(1)
-├─ Map sang ProductListResponse (chứa variant summary)
-└─ Return List
-
-getProductDetails(productId)
-├─ Tìm Product theo ID
-├─ Eager load: category, variants, attributes, images
-└─ Map sang ProductDetailRes (đầy đủ thông tin)
-```
-
----
-
-### 3️. **Giỏ Hàng & Đơn Hàng** (Cart & Orders)
-
-#### Controller Endpoints (/cart)
-
-```
-POST /cart/add/{attId}
-├─ Input: attId (ProductAttribute ID)
-├─ Xử lý:
-│  ├─ Lấy current user từ SecurityContext (phoneNumber)
-│  ├─ Tìm ProductAttribute theo ID
-│  ├─ Kiểm tra CartItem đã tồn tại không
-│  ├─ Nếu có: tăng quantity
-│  ├─ Nếu không: tạo CartItem mới (quantity=1)
-│  └─ Lưu vào CartItem table
-└─ Response: CartItemResponse
-
-GET /cart/view
-├─ Lấy current user
-├─ Query: CartItemRepository.findAllByUserId(userId)
-├─ Map sang CartItemResponse (kèm product info)
-└─ Response: [CartItemResponse]
-
-POST /cart/place-order (OrderRequest)
-├─ Input: {phoneNumber, email, address, description, totalPrice, items}
-├─ Xử lý:
-│  ├─ Lấy current user
-│  ├─ Tạo Orders entity
-│  ├─ Lặp request.items:
-│  │  ├─ Tìm ProductAttribute
-│  │  ├─ Tạo OrderItem
-│  │  ├─ Set giá = ProductAttribute.finalPrice
-│  │  └─ Thêm vào Orders.orderItems
-│  ├─ Tính tổng totalPrice
-│  ├─ Set orderAt = now(), updatedAt = now()
-│  ├─ Lưu Orders (cascade lưu OrderItems)
-│  └─ Xóa CartItems của user
-├─ Business Logic:
-│  └─ Có thể integrate Payment Gateway (VNPay) tại đây
-└─ Response: OrderDetailsResponse
-
-GET /cart/my-order
-├─ Lấy current user
-├─ Query: OrderRepository.findAllByUserId(userId)
-├─ Sắp xếp: thời gian mới nhất trước
-└─ Response: [OrderDetailsResponse]
-```
-
-#### Admin Orders Management (/manage/orders)
-```
-GET /manage/orders/get-all
-├─ Query tất cả Orders
-├─ Sắp xếp: OrderAt descending
-└─ Response: [OrdersResponse]
-
-GET /manage/orders/details/{orderId}
-├─ Chi tiết đơn hàng
-├─ Gồm: user info, items, total price, status
-└─ Response: OrderDetailsResponse
-```
-
-#### Order Status & Type
-```
-Orders table fields:
-├─ status: 0=pending, 1=processing, 2=shipped, 3=delivered, 4=cancelled
-├─ type: 0=online, 1=offline, 2=subscription
-└─ totalPrice: tổng tiền (calculated)
-```
-
----
-
-### 4. **Danh Mục Sản Phẩm** (Categories)
-
-#### Category Management (/admin/category)
-```
-GET /admin/category
-├─ Lấy tất cả categories
-└─ Response: [CategoryResponse]
-
-POST /admin/category/add
-├─ Input: CategoryRequest {name, description, image}
-├─ Lưu Category entity
-└─ Response: CategoryResponse
-```
-
----
-
-### 5. **Quản Lý Vai Trò & Quyền** (Roles & Permissions)
-
-#### Role Management (/admin/roles)
-```
-POST /admin/roles
-├─ Input: RoleRequest {name, description, permissions}
-├─ Tạo Role & assign Permissions
-└─ Response: RoleResponse
-
-GET /admin/roles
-├─ Lấy tất cả Roles
-└─ Response: [RoleResponse]
-
-DELETE /admin/roles/{roleName}
-├─ Xóa Role
-└─ Response: Success
-```
-
-#### Permission Model
-```
-Permissions (Examples):
-├─ PRODUCT_VIEW
-├─ PRODUCT_CREATE
-├─ PRODUCT_UPDATE
-├─ PRODUCT_DELETE
-├─ ORDER_VIEW
-├─ ORDER_MANAGE
-├─ USER_MANAGE
-└─ ROLE_MANAGE
-```
-
----
-
-### 4. Run Locally (Chạy local không dùng Docker)
-
-#### Yêu cầu:
-- Java 21
-- Maven 3.9+
-- MySQL 8.x (chạy local trên port 3306)
-- RabbitMQ (chạy local)
-
-#### Các bước:
+### 3.1. Chạy Full Stack ở Local
 ```bash
-# 1. Cấu hình database MySQL local
-# Tạo database: new_bej_sp3
-mysql -u root -p
-CREATE DATABASE new_bej_sp3;
-
-# 2. Cập nhật application.yaml với thông tin database local
-# (sửa DB_HOST=localhost, DB_PORT=3306)
-
-# 3. Tạo file .env với cấu hình local
-DB_HOST=localhost
-DB_PORT=3306
-# ... (các biến khác)
-
-# 4. Chạy ứng dụng
-mvn clean spring-boot:run
-
-# Hoặc build và chạy JAR
-mvn clean package
-java -jar target/Bej-0.0.1-SNAPSHOT.jar
+cd BE_Sp3
+./start.sh
 ```
+Lần chạy đầu tiên sẽ tự tạo `.env` từ `.env.example`, pull các image hạ tầng, build 5 microservice và khởi động toàn bộ hệ thống.
 
----
+Các tùy chọn của `start.sh`:
+| Lệnh | Tác dụng |
+|---|---|
+| `./start.sh` | Khởi động nhanh bằng các image đã build sẵn (**không build lại / không tải lại**) |
+| `./start.sh --build` | Build lại các microservice sau khi sửa code Java rồi khởi động |
+| `docker compose up -d --build product-service` | Chỉ build lại và khởi động lại **1 service** duy nhất |
+| `./start.sh --stop` | Dừng toàn bộ containers (`docker compose down`) |
+| `./start.sh --clean` | Dừng stack và dọn sạch Docker build cache + image rác để giải phóng ổ cứng |
 
----
-
-##  Entity Relationships Diagram
-
-```
-User (1) ──── (N) Orders
-  │ (M)        
-  ├─── (N) CartItem
-  └─── (N) Role
-        │ (1)
-        └─── (N) Permission
-
-Product (1) ──── (N) ProductVariant
-  │ (1)               │ (1)
-  ├─── (N) Category   └─── (N) ProductAttribute ──── (N) OrderItem
-  └─── (N) ProductImage
-```
-
----
-
-##  Security Features
-
-1. **JWT Token Authentication**
-   - CustomJwtDecoder: Token validation & signature verification
-   - Expiration handling
-   - Refresh token support
-
-2. **Authorization**
-   - Role-based access control (RBAC)
-   - Permission-based access control (PBAC)
-   - @PreAuthorize annotations
-
-3. **Token Blacklist**
-   - InvalidatedToken table tracks logged-out tokens
-   - Prevent token reuse after logout
-
-4. **CORS Configuration**
-   - Allowed origins: http://localhost:5173
-   - Allowed methods: GET, POST, PUT, DELETE, OPTIONS
-   - Credentials: true
-
----
-
-##  API Response Format
-
-### Success Response
-```json
-{
-  "result": { /* actual data */ },
-  "code": 1000,
-  "message": "Success"
-}
-```
-
-### Error Response
-```json
-{
-  "code": 1001,
-  "message": "Error description",
-  "result": null
-}
-```
-
-### Error Codes
-| Code | Meaning |
-|------|---------|
-| 1000 | Success |
-| 1001 | Error |
-| 1002 | Unauthorized |
-| 1003 | Forbidden |
-| 1004 | Not Found |
-
----
-
-##  Testing Entities with CommandLineRunner
-
-Run the application to see detected entities and their record counts:
-
+### 3.2. Chế độ Hybrid Dev (Code & Debug trực tiếp trên IDE)
+Chỉ bật hạ tầng (MySQL, Keycloak, Redis, RabbitMQ, Kafka, Elasticsearch, MinIO) trong Docker, còn service Java chạy bằng IntelliJ/Maven:
 ```bash
-mvn spring-boot:run
+docker compose -f docker-compose.dev.yml up -d
 ```
 
-Check logs for:
+<!-- ### 3.3. Triển khai lên Server (Production)
+1. Copy `.env.example` thành `.env` và đổi domain, mật khẩu DB/Keycloak/Redis/RabbitMQ, `CORS_ALLOWED_ORIGINS`, `KEYCLOAK_ISSUER_URI`, `S3_ENDPOINT`/`S3_PUBLIC_URL`.
+2. Chạy (không load `docker-compose.override.yml`, không expose các port nội bộ ra ngoài):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+   ``` -->
+
+---
+
+## 4. Bảng Port, URL Truy Cập & Thông Tin Kết Nối (Local)
+
+> Toàn bộ port host bên dưới đều có thể tùy chỉnh trong file `.env` để tránh trùng với các dự án khác trên máy.
+
+| Thành phần | URL / Host (Local) | Port Host | Port Nội Bộ Docker | Tài khoản / Thông tin kết nối |
+|---|---|---|---|---|
+| **API Gateway & Swagger UI** | `http://localhost:8088/swagger-ui.html` | `8088` | `api-gateway:8080` | Điểm vào duy nhất cho mọi API `/api/v1/**` |
+| **Keycloak Admin Console** | `http://localhost:8180` | `8180` | `keycloak:8080` | Admin: `admin` / `admin` • Realm: `bej-store` |
+| **RabbitMQ Management UI** | `http://localhost:25673` | `25672` (AMQP)<br>`25673` (UI) | `rabbitmq:5672` | `guest` / `guest` |
+| **MinIO Console (S3)** | `http://localhost:19001` | `19000` (API)<br>`19001` (UI) | `minio:9000` | `minioadmin` / `minioadmin` • Bucket: `bej-images` |
+| **Elasticsearch** | `http://localhost:19200` | `19200` | `elasticsearch:9200` | Single-node, không mật khẩu ở local • Index: `bej_products` |
+| **MySQL 8 (5 Databases)** | `localhost:13306` | `13306` | `mysql:3306` | `root` / `root` • DB: `keycloak_db`, `bej_user_db`, `bej_product_db`, `bej_order_db`, `bej_staff_db` |
+| **Redis** | `localhost:16379` | `16379` | `redis:6379` | Không mật khẩu ở local |
+| **Kafka (KRaft)** | `localhost:19092` | `19092` | `kafka:9092` | Không cần Zookeeper |
+| **user-service** | *(qua Gateway)* | — | `user-service:8081` | DB: `bej_user_db` |
+| **product-service** | *(qua Gateway)* | — | `product-service:8082` | DB: `bej_product_db` |
+| **order-service** | *(qua Gateway)* | — | `order-service:8083` | DB: `bej_order_db` |
+| **staff-service** | *(qua Gateway)* | — | `staff-service:8084` | DB: `bej_staff_db` |
+
+---
+
+## 5. Tài Khoản Mẫu & Cách Lấy JWT Token Từ Keycloak
+
+Realm `bej-store` được tự động import sẵn 3 tài khoản test (mật khẩu chung: `123456`):
+
+| Vai trò | Username (SĐT) | Mật khẩu | Quyền |
+|---|---|---|---|
+| **Admin** | `0900000001` | `123456` | Full quyền (`ADMIN`, `MANAGER`, `STAFF`, `CUSTOMER`, toàn bộ `*_MANAGE`, `REPORT_VIEW`) |
+| **Staff** | `0900000002` | `123456` | `STAFF`, `CUSTOMER`, `REPAIR_PROCESS` |
+| **Customer** | `0900000003` | `123456` | `CUSTOMER` |
+
+### Lấy Access Token nhanh bằng `curl`
+```bash
+curl -s -X POST "http://localhost:8180/realms/bej-store/protocol/openid-connect/token" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "client_id=bej-web" \
+  -d "grant_type=password" \
+  -d "username=0900000001" \
+  -d "password=123456" | jq -r '.access_token'
 ```
-Detected 17 JPA entities:
- - User (class com.DATN.Bej.entity.identity.User) -> count = 0
- - Product (class com.DATN.Bej.entity.product.Product) -> count = 0
- - Category (class com.DATN.Bej.entity.product.Category) -> count = 0
- - Orders (class com.DATN.Bej.entity.cart.Orders) -> count = 0
- ... (and more)
+Sau đó gắn vào header khi gọi API qua Gateway (`http://localhost:8088`):
+```http
+Authorization: Bearer <ACCESS_TOKEN>
 ```
 
 ---
 
-##  Key Business Flows
+## 6. Danh Sách Nhóm API Chính (Qua API Gateway `:8088`)
 
-### Flow 1: Product Purchase
-```
-1. Customer logs in → JWT token
-2. Browse products → GET /home
-3. Add to cart → POST /cart/add/{attId}
-4. View cart → GET /cart/view
-5. Place order → POST /cart/place-order
-6. Payment → VNPay integration
-7. Order confirmation → Send notification
-```
-
-### Flow 2: Admin Product Management
-```
-1. Admin logs in with ADMIN role
-2. Create category → POST /admin/category/add
-3. Add product → POST /manage/product/add
-4. Update product → PUT /manage/product/update/{id}
-5. View all orders → GET /manage/orders/get-all
-6. Send notifications → POST /api/notifications/broadcast
-```
-
-### Flow 3: User Authentication
-```
-1. POST /auth/log-in (phone, password)
-   ↓
-2. Verify credentials + load roles
-   ↓
-3. Generate JWT token
-   ↓
-4. Return token to client
-   ↓
-5. Client uses token in Authorization header
-   ↓
-6. Server validates token on each request
-   ↓
-7. POST /auth/logout → blacklist token
-```
+| Service | Nhóm API | Endpoints tiêu biểu |
+|---|---|---|
+| **User** | Public / Profile | `POST /api/v1/users/register`, `GET/PUT /api/v1/users/me`, `GET/POST/DELETE /api/v1/users/me/addresses` |
+| | Admin | `GET /api/v1/admin/users`, `POST /api/v1/admin/users/employees`, `PUT /api/v1/admin/users/{id}/roles`, `PATCH /api/v1/admin/users/{id}/status` |
+| **Product** | Public & Search | `GET /api/v1/products`, `GET /api/v1/products/{id}`, `GET /api/v1/products/search` *(ES)*, `GET /api/v1/products/suggest` *(ES)*, `GET /api/v1/categories`, `GET /api/v1/categories/{id}/attributes`, `GET /api/v1/brands` |
+| | Admin | `POST/PUT/DELETE /api/v1/admin/products`, `POST /api/v1/admin/products/upload-image` *(MinIO)*, `POST /api/v1/admin/categories`, `POST /api/v1/admin/brands`, `POST /api/v1/admin/attributes`, `POST /api/v1/admin/inventory/adjust` |
+| **Order** | Customer | `GET/POST/PATCH/DELETE /api/v1/cart/items` *(Redis)*, `POST /api/v1/orders` *(hỗ trợ header `X-Idempotency-Key`)*, `GET /api/v1/orders/me`, `POST /api/v1/orders/me/{id}/cancel` |
+| | Admin & Reports | `GET /api/v1/admin/orders`, `PATCH /api/v1/admin/orders/{id}/status`, `PATCH /api/v1/admin/repairs/{orderId}/assign`, `GET /api/v1/admin/reports/revenue`, `GET /api/v1/admin/reports/top-products` |
+| **Staff** | Staff Self-service | `GET /api/v1/staff/me/schedules`, `GET /api/v1/staff/me/tasks`, `PATCH /api/v1/staff/me/tasks/{id}/status`, `POST /api/v1/staff/me/check-in`, `POST /api/v1/staff/me/check-out` |
+| | Admin HR | `GET/POST /api/v1/admin/departments`, `GET/PUT /api/v1/admin/employees`, `PUT /api/v1/admin/employees/{id}/salary-config`, `GET/POST /api/v1/admin/shifts`, `GET/POST /api/v1/admin/schedules`, `POST /api/v1/admin/tasks` |
 
 ---
 
-##  Technology Stack Summary
+## 7. Message Queues & Đồng Bộ Dữ Liệu
 
-| Layer | Technology |
-|-------|-----------|
-| **Framework** | Spring Boot 3.4.3 |
-| **Language** | Java 21 |
-| **Database** | MySQL 8.x |
-| **ORM** | JPA/Hibernate |
-| **Security** | OAuth2 + JWT |
-| **Build Tool** | Maven |
-| **Mapping** | MapStruct 1.5.5 |
-| **Logging** | SLF4J + Logback |
-| **Message Queue** | RabbitMQ |
-| **Containerization** | Docker |
+- **RabbitMQ** (có sẵn Retry 3 lần + Dead Letter Queue `*.dlq`):
+  - `order.created` → `product-service` trừ kho (`@Version`) → trả `inventory.reserved` / `inventory.rejected` về `order-service`.
+  - `order.cancelled` → `product-service` hoàn tồn kho.
+  - `user.employee.created` & `user.profile.updated` → `staff-service` tự tạo & cập nhật snapshot nhân viên.
+  - `repair.assigned` → `staff-service` tự tạo `Task` sửa chữa cho kỹ thuật viên.
+- **Kafka (KRaft)**:
+  - `bej.events.product.synced` → đồng bộ Document phẳng sang Elasticsearch `bej_products`.
+  - `bej.events.order.completed` → cập nhật bảng thống kê `daily_revenue_stats` & xóa cache báo cáo Redis.
+  - `bej.events.inventory.audit` → lưu vết biến động tồn kho.
 
 ---
 
-##  Key Contact Points
+## 8. Xử Lý Sự Cố Thường Gặp
 
-- **Admin API Base**: `http://localhost:8080/bej3`
-- **Database**: `localhost:3306/new_bej_sp3`
-- **Frontend**: `http://localhost:5173`
-
----
-
-##  Future Enhancements
-
-1. **Inventory Management**: Track stock levels per ProductAttribute
-2. **User Reviews & Ratings**: Add reviews system for products
-3. **Discount & Coupon System**: Support promotional codes
-4. **Order Status Tracking**: Real-time order status updates
-5. **Analytics Dashboard**: Sales metrics and reports
-6. **Email Notifications**: Confirmation emails for orders
-7. **Wishlist Feature**: Save favorite products
-8. **Recommendation Engine**: Suggest products based on purchase history
-
----
-
-**Last Updated**: November 2025  
-**Version**: 1.0.0  
-**Status**: Active Development 
-
+- **Kiểm tra trạng thái toàn bộ containers**:
+  ```bash
+  docker ps -a --filter "name=bej-"
+  ```
+- **Xem log 1 service cụ thể**:
+  ```bash
+  docker logs -f bej-product-service
+  ```
+- **Xung đột port trên máy local**: Đổi các biến `*_HOST_PORT` hoặc `GATEWAY_PORT` trong file `.env`, sau đó chạy lại `./start.sh`.
+- **Thư mục lưu dữ liệu Volume (MySQL, Redis, RabbitMQ, Kafka, ES, MinIO)**:
+  - Mặc định lưu ngay tại `BE_Sp3/.docker-data/` (cấu hình qua biến `DATA_DIR` trong `.env`, đã ignore trong `.gitignore`). Khi lên Server có thể đổi `DATA_DIR=/srv/bej-data`.
+- **Reset sạch dữ liệu DB / Keycloak / Elasticsearch để import lại từ đầu**:
+  ```bash
+  docker compose down && sudo rm -rf .docker-data && ./start.sh
+  ```

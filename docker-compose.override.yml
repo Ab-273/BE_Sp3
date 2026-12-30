@@ -1,0 +1,26 @@
+# Automatically loaded in local development to expose admin/debug UI ports
+# Host ports are configurable in .env to avoid conflicts with other local projects
+services:
+  mysql:
+    ports:
+      - "${MYSQL_HOST_PORT:-13306}:3306"
+  keycloak:
+    ports:
+      - "${KEYCLOAK_HOST_PORT:-8180}:8080"
+  redis:
+    ports:
+      - "${REDIS_HOST_PORT:-16379}:6379"
+  rabbitmq:
+    ports:
+      - "${RABBITMQ_HOST_PORT:-25672}:5672"
+      - "${RABBITMQ_UI_HOST_PORT:-25673}:15672"
+  kafka:
+    ports:
+      - "${KAFKA_HOST_PORT:-19092}:9092"
+  elasticsearch:
+    ports:
+      - "${ES_HOST_PORT:-19200}:9200"
+  minio:
+    ports:
+      - "${MINIO_API_HOST_PORT:-19000}:9000"
+      - "${MINIO_CONSOLE_HOST_PORT:-19001}:9001"

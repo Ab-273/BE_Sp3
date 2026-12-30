@@ -1,0 +1,11 @@
+package com.bej.product.repository;
+
+import com.bej.product.entity.ProductImage;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+
+public interface ProductImageRepository extends JpaRepository<ProductImage, String> {
+    List<ProductImage> findAllByProductIdOrderBySortOrderAsc(String productId);
+    void deleteAllByProductId(String productId);
+}
