@@ -22,6 +22,8 @@ DATA_DIR="${DATA_DIR:-./.docker-data}"
 mkdir -p "${DATA_DIR}/mysql" "${DATA_DIR}/redis" "${DATA_DIR}/rabbitmq" \
          "${DATA_DIR}/kafka" "${DATA_DIR}/elasticsearch" "${DATA_DIR}/minio"
 chmod 777 "${DATA_DIR}/minio" "${DATA_DIR}/elasticsearch" "${DATA_DIR}/kafka" 2>/dev/null || true
+# Clean stale MySQL socket symlink on bind mount (prevents 'chown: mysql.sock: Operation not permitted' on restart)
+rm -f "${DATA_DIR}/mysql/mysql.sock" 2>/dev/null || true
 
 case "${1:-}" in
   --build)
